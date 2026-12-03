@@ -4,7 +4,7 @@ import { inr } from '../format.js';
 import MonthSelect from '../components/MonthSelect.jsx';
 import { Alert, Button, Card, Spinner, Stat, useAsync } from '../components/ui.jsx';
 
-const GROUPS = [['partner', 'Partner wise'], ['manager', 'Reporting Manager wise'], ['client', 'Client wise']];
+const GROUPS = [['partner', 'Partner wise'], ['manager', 'Reporting Manager wise'], ['client', 'Client wise'], ['project', 'Project code wise']];
 const STATUSES = [['', 'All statuses'], ['approved', 'Approved'], ['pending', 'Pending'], ['rejected', 'Rejected'], ['partial', 'Partially approved']];
 
 export default function TeamReports() {
@@ -12,6 +12,7 @@ export default function TeamReports() {
   const [partner, setPartner] = useState('');
   const [manager, setManager] = useState('');
   const [client, setClient] = useState('');     // used only in Client wise
+  const [project, setProject] = useState('');   // used only in Project code wise
   const [month, setMonth] = useState('');       // '' = all months
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState('');
@@ -19,14 +20,15 @@ export default function TeamReports() {
   const [note, setNote] = useState('');
 
   // the Reporting Manager list follows the chosen Partner
-  const options = useAsync(() => api(`/api/admin/team-report/options?${qs({ group_by: groupBy, partner, manager: groupBy === 'client' ? manager : '' })}`),
-    [groupBy, partner, groupBy === 'client' ? manager : '']);
-  const pickPartner = (v) => { setPartner(v); setManager(''); setClient(''); };
-  const pickManager = (v) => { setManager(v); setClient(''); };
-  const filters = { group_by: groupBy, partner, manager, month, status, client: groupBy === 'client' ? client : '' };
+  const byEntry = groupBy === 'client' || groupBy === 'project';
+  const options = useAsync(() => api(`/api/admin/team-report/options?${qs({ group_by: groupBy, partner, manager: byEntry ? manager : '' })}`),
+    [groupBy, partner, byEntry ? manager : '']);
+  const pickPartner = (v) => { setPartner(v); setManager(''); setClient(''); setProject(''); };
+  const pickManager = (v) => { setManager(v); setClient(''); setProject(''); };
+  const filters = { group_by: groupBy, partner, manager, month, status, client: groupBy === 'client' ? client : '', project: groupBy === 'project' ? project : '' };
   const preview = useAsync(
     () => api(`/api/admin/team-report/preview?${qs(filters)}`),
-    [groupBy, partner, manager, month, status, client],
+    [groupBy, partner, manager, month, status, client, project],
   );
 
   const run = async (kind) => {
@@ -60,14 +62,14 @@ export default function TeamReports() {
   };
 
   const p = preview.data;
-  const who = { partner: 'partner', manager: 'reporting manager', client: 'client' }[groupBy];
-  const folder = { partner: 'Partner', manager: 'Manager', client: 'Client' }[groupBy];
+  const who = { partner: 'partner', manager: 'reporting manager', client: 'client', project: 'project code' }[groupBy];
+  const folder = { partner: 'Partner', manager: 'Manager', client: 'Client', project: 'Project' }[groupBy];
   return (
     <div className="opr-root opr-stack">
       <div>
         <h1 className="opr-page-title">Team Reports</h1>
         <p className="opr-muted" style={{ margin: 0 }}>
-          Download the OPE data grouped by Partner, Reporting Manager or Client, with the supporting entry details and ticket PDFs.
+          Download the OPE data grouped by Partner, Reporting Manager, Client or Project code, with the supporting entry details and ticket PDFs.
         </p>
       </div>
 
@@ -86,6 +88,17 @@ export default function TeamReports() {
                   <option value="">All clients</option>
                   {((options.data && options.data.clients) || []).map((x) => (
                     <option key={x.code} value={x.code}>{x.name} · {x.employees} employees</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {groupBy === 'project' && (
+              <label className="opr-field opr-grow">
+                <span>Project code</span>
+                <select value={project} onChange={(e) => setProject(e.target.value)}>
+                  <option value="">All project codes</option>
+                  {((options.data && options.data.projects) || []).map((x) => (
+                    <option key={x.code} value={x.code}>{x.code} · {x.name} · {x.employees} employees</option>
                   ))}
                 </select>
               </label>
@@ -128,9 +141,9 @@ export default function TeamReports() {
         {p && (
           <div className="opr-stack">
             <div className="opr-stats">
-              <Stat label={{ partner: 'Partners', manager: 'Reporting Managers', client: 'Clients' }[groupBy]} value={p.groups} />
+              <Stat label={{ partner: 'Partners', manager: 'Reporting Managers', client: 'Clients', project: 'Project codes' }[groupBy]} value={p.groups} />
               <Stat label="Employees" value={p.employees} tone="ok" />
-              <Stat label={groupBy === 'client' ? 'Client-employee-month records' : 'Employee-month records'} value={p.records} tone="mid" />
+              <Stat label={{ client: 'Client-employee-month records', project: 'Project-employee-month records' }[groupBy] || 'Employee-month records'} value={p.records} tone="mid" />
               <Stat label="Expense entries" value={p.entries} tone="warn" />
               <Stat label="Ticket PDFs" value={p.tickets} tone="bad" />
               <Stat label="Submitted amount" value={inr(p.submitted_amount)} />

@@ -1,7 +1,7 @@
-"""Admin "Team Reports": Excel (and the supporting ticket PDFs) grouped by Partner, Reporting Manager or Client.
+"""Admin "Team Reports": Excel (and the supporting ticket PDFs) grouped by Partner, Reporting Manager, Client or Project code.
 
 The workbook has three sheets:
-  Summary  - one line per Partner / Reporting Manager / Client (people, records, amounts, status counts)
+  Summary  - one line per Partner / Reporting Manager / Client / Project code (people, records, amounts, status counts)
   Employee Months - one line per employee and payroll month (limit, submitted, stage amounts, status, IST times)
   Entries  - every expense entry behind those months (the supporting detail), with the name of the
              ticket PDF so it can be matched with the ZIP of supporting tickets."""
@@ -20,8 +20,9 @@ from .common import (
 from .reports import BUCKET_LABEL, _safe
 
 GROUPS = {"partner": ("PartnerEmpCode", "Partner"), "manager": ("ReportingEmpCode", "ReportingEmpName"),
-          "client": (None, None)}   # client comes from each expense entry, not from the employee
-LABEL = {"partner": "Partner", "manager": "Reporting Manager", "client": "Client"}
+          "client": (None, None),   # client / project come from each expense entry, not from the employee
+          "project": (None, None)}
+LABEL = {"partner": "Partner", "manager": "Reporting Manager", "client": "Client", "project": "Project"}
 MAX_TICKETS = 600
 MAX_ZIP_BYTES = 200 * 1024 * 1024
 
@@ -54,8 +55,21 @@ def client_key(entry: dict) -> str:
     return client_name(entry).upper()
 
 
-async def client_options(partner: str = "", manager: str = "") -> list:
-    """Clients found on submitted entries, narrowed to the chosen Partner / Reporting Manager."""
+def project_key(entry: dict) -> str:
+    return " ".join(str(entry.get("project_id") or "").split()).upper() or "UNASSIGNED"
+
+
+def project_name(entry: dict) -> str:
+    return " ".join(str(entry.get("project_name") or "").split()) or "Unassigned"
+
+
+# group_by values whose group is read from the entry itself: (key, display name)
+ENTRY_GROUPS = {"client": (client_key, client_name), "project": (project_key, project_name)}
+
+
+async def entry_options(group_by: str, partner: str = "", manager: str = "") -> list:
+    """Clients / project codes found on submitted entries, narrowed to the chosen Partner / Reporting Manager."""
+    key_of, name_of = ENTRY_GROUPS[group_by]
     q = {}
     if partner:
         q["PartnerEmpCode"] = partner.strip().upper()
@@ -70,10 +84,10 @@ async def client_options(partner: str = "", manager: str = "") -> list:
             for item in d.get("Data", []):
                 for bucket in item.values():
                     for e in bucket if isinstance(bucket, list) else []:
-                        names.setdefault(client_key(e), client_name(e))
-                        people.setdefault(client_key(e), set()).add(d.get("employeeId"))
+                        names.setdefault(key_of(e), name_of(e))
+                        people.setdefault(key_of(e), set()).add(d.get("employeeId"))
     return [{"code": k, "name": v, "employees": len(people[k])}
-            for k, v in sorted(names.items(), key=lambda kv: kv[1].lower())]
+            for k, v in sorted(names.items(), key=lambda kv: (kv[0] if group_by == "project" else kv[1].lower()))]
 
 
 async def group_options(group_by: str) -> list:
@@ -101,12 +115,15 @@ async def manager_options(partner: str = "") -> list:
     return sorted(out.values(), key=lambda x: str(x["name"]).lower())
 
 
-async def collect(group_by: str, partner: str, manager: str, month: str, status: str, client: str = "") -> dict:
+async def collect(group_by: str, partner: str, manager: str, month: str, status: str, client: str = "",
+                  project: str = "") -> dict:
     """Everything the three sheets (and the ZIP) need, built once.
     `partner` and `manager` narrow the employees; both are optional and can be combined."""
     code_f, name_f = GROUPS[group_by]
-    by_client = group_by == "client"
-    wanted = " ".join(client.split()).upper() if by_client else ""
+    by_entry = group_by in ENTRY_GROUPS
+    key_of, name_of = ENTRY_GROUPS.get(group_by, (None, None))
+    picked = {"client": client, "project": project}.get(group_by, "")
+    wanted = " ".join(picked.split()).upper()
     q = {}
     if partner:
         q["PartnerEmpCode"] = partner.strip().upper()
@@ -127,8 +144,8 @@ async def collect(group_by: str, partner: str, manager: str, month: str, status:
     for s in status_docs:
         eid = s["employeeId"]
         emp = emps.get(eid, {})
-        gcode = "" if by_client else str(emp.get(code_f) or "").strip().upper() or "UNASSIGNED"
-        gname = "" if by_client else emp.get(name_f) or "Unassigned"
+        gcode = "" if by_entry else str(emp.get(code_f) or "").strip().upper() or "UNASSIGNED"
+        gname = "" if by_entry else emp.get(name_f) or "Unassigned"
         for ps in s.get("approval_status", []):
             pm = ps.get("payroll_month")
             if month and pm != month:
@@ -147,19 +164,19 @@ async def collect(group_by: str, partner: str, manager: str, month: str, status:
                 elif info.get("approval_remark") and info.get("status"):
                     marks.append(f"{info.get('level_name')}: {info['approval_remark']}")
 
-            if by_client:
-                # one row per client for this employee-month, with only that client's entries and amounts
+            if by_entry:
+                # one row per client / project for this employee-month, with only its own entries and amounts
                 found = {}
                 for e in month_active + month_rejected:
-                    found.setdefault(client_key(e), client_name(e))
-                parts = [(k, n, [e for e in month_active if client_key(e) == k],
-                          [e for e in month_rejected if client_key(e) == k])
+                    found.setdefault(key_of(e), name_of(e))
+                parts = [(k, n, [e for e in month_active if key_of(e) == k],
+                          [e for e in month_rejected if key_of(e) == k])
                          for k, n in found.items() if not wanted or k == wanted]
             else:
                 parts = [(gcode, gname, month_active, month_rejected)]
 
             for code, name, active, rejected in parts:
-                sa = (None if by_client else ps.get("stage_amounts")) or stage_amounts_for(ps, active, rejected)
+                sa = (None if by_entry else ps.get("stage_amounts")) or stage_amounts_for(ps, active, rejected)
 
                 def amt(level_name):
                     lvl = by_name.get(level_name)
@@ -170,7 +187,7 @@ async def collect(group_by: str, partner: str, manager: str, month: str, status:
                     "group_code": code, "group_name": name, "employee_id": eid,
                     "employee_name": s.get("employeeName") or emp.get("Emp Name") or "", "payroll_month": pm,
                     "limit": ps.get("limit"), "submitted": submitted,
-                    "current_total": round(sum(safe_num(e.get("amount")) for e in active), 2) if by_client
+                    "current_total": round(sum(safe_num(e.get("amount")) for e in active), 2) if by_entry
                                      else ps.get("total_amount"),
                     "rm": None if ps.get("fixed_amount") else amt("Reporting Manager"),
                     "partner": amt("Partner"), "hr": amt("HR"),
@@ -183,11 +200,16 @@ async def collect(group_by: str, partner: str, manager: str, month: str, status:
                         entries.append({"group_code": code, "group_name": name, "employee_id": eid,
                                         "employee_name": s.get("employeeName") or emp.get("Emp Name") or "",
                                         "payroll_month": pm, "where": where, "e": e})
+    if by_entry:
+        names = {}     # one display name per code, even if entries spell it differently
+        for r in months + entries:
+            r["group_name"] = names.setdefault(r["group_code"], r["group_name"])
     months.sort(key=lambda r: (str(r["group_name"]).lower(), r["employee_id"], r["payroll_month"] or ""))
     entries.sort(key=lambda r: (str(r["group_name"]).lower(), r["employee_id"], r["payroll_month"] or "",
                                 str(r["e"].get("date") or "")))
     return {"group_by": group_by, "months": months, "entries": entries, "month": month,
-            "partner": partner, "manager": manager, "status": status, "client": wanted}
+            "partner": partner, "manager": manager, "status": status,
+            "client": wanted if group_by == "client" else "", "project": wanted if group_by == "project" else ""}
 
 
 def summarize(data: dict) -> list:
@@ -247,6 +269,8 @@ def build_workbook(data: dict, generated_by: str) -> bytes:
     ws["A1"] = f"OPE report by {label}"
     ws["A1"].font = Font(bold=True, size=14)
     client_part = f"Client: {data.get('client') or 'All'}   |   " if data["group_by"] == "client" else ""
+    if data["group_by"] == "project":
+        client_part = f"Project code: {data.get('project') or 'All'}   |   "
     ws["A2"] = (client_part + f"Partner: {data['partner'] or 'All'}   |   Reporting Manager: {data['manager'] or 'All'}   |   "
                 f"Payroll month: {data['month'] or 'All months'}   |   Status: {BUCKET_LABEL.get(data['status'], 'All')}   |   "
                 f"Generated {fmt_ist(now_utc())} by {generated_by}")
@@ -338,7 +362,8 @@ async def build_tickets_zip(data: dict, part: int = 1) -> tuple:
             if total > MAX_ZIP_BYTES:
                 notes.append("Size limit reached - narrow the month/person to get the rest.")
                 break
-            path = "/".join([_clean(x["group_name"]), _clean(f"{x['employee_id']}_{x['employee_name']}"),
+            folder = f"{x['group_code']} {x['group_name']}" if data["group_by"] == "project" else x["group_name"]
+            path = "/".join([_clean(folder), _clean(f"{x['employee_id']}_{x['employee_name']}"),
                              _clean(x["payroll_month"]), ticket_filename(e)])
             z.writestr(path, blob)
             included += 1
@@ -360,8 +385,8 @@ def _scope(group_by: str, person: str, partner: str, manager: str):
     return partner.strip().upper(), manager.strip().upper()
 
 
-def _tag(group_by: str, partner: str, manager: str, month: str, ext: str, client: str = "") -> str:
-    who = f"{_clean(client or 'all')}_" if group_by == "client" else ""
+def _tag(group_by: str, partner: str, manager: str, month: str, ext: str, picked: str = "") -> str:
+    who = f"{_clean(picked or 'all')}_" if group_by in ENTRY_GROUPS else ""
     name = f"OPE_{group_by}_wise_{who}{_clean(partner or 'all')}_{_clean(manager or 'all')}_{_clean(month or 'all_months')}.{ext}"
     return name.replace(" ", "_")
 
@@ -374,7 +399,7 @@ def build_router(get_current_user) -> APIRouter:
 
     def check(group_by: str):
         if group_by not in GROUPS:
-            raise HTTPException(status_code=400, detail="group_by must be 'partner', 'manager' or 'client'")
+            raise HTTPException(status_code=400, detail="group_by must be 'partner', 'manager', 'client' or 'project'")
 
     @r.get("/api/admin/team-report/options")
     async def options(group_by: str = Query("partner"), partner: str = "", manager: str = "",
@@ -382,45 +407,48 @@ def build_router(get_current_user) -> APIRouter:
         """Partners, plus the Reporting Managers under the chosen partner (all managers if none chosen)."""
         await require_admin(code(u))
         check(group_by)
-        clients = await client_options(partner, manager) if group_by == "client" else []
-        return {"people": clients if group_by == "client" else await group_options(group_by),
+        found = await entry_options(group_by, partner, manager) if group_by in ENTRY_GROUPS else []
+        return {"people": found if group_by in ENTRY_GROUPS else await group_options(group_by),
                 "partners": await group_options("partner"), "managers": await manager_options(partner),
-                "clients": clients}
+                "clients": found if group_by == "client" else [],
+                "projects": found if group_by == "project" else []}
 
     @r.get("/api/admin/team-report/preview")
     async def preview_ep(group_by: str = Query("partner"), person: str = "", partner: str = "", manager: str = "",
-                         month: str = "", status: str = "", client: str = "", u=Depends(get_current_user)):
+                         month: str = "", status: str = "", client: str = "", project: str = "",
+                         u=Depends(get_current_user)):
         await require_admin(code(u))
         check(group_by)
         p, m = _scope(group_by, person, partner, manager)
-        return preview(await collect(group_by, p, m, month, status, client))
+        return preview(await collect(group_by, p, m, month, status, client, project))
 
     @r.get("/api/admin/team-report/excel")
     async def excel(group_by: str = Query("partner"), person: str = "", partner: str = "", manager: str = "",
-                    month: str = "", status: str = "", client: str = "", u=Depends(get_current_user)):
+                    month: str = "", status: str = "", client: str = "", project: str = "",
+                         u=Depends(get_current_user)):
         await require_admin(code(u))
         check(group_by)
         p, m = _scope(group_by, person, partner, manager)
-        data = await collect(group_by, p, m, month, status, client)
+        data = await collect(group_by, p, m, month, status, client, project)
         if not data["months"]:
             raise HTTPException(status_code=404, detail="No records match these filters")
         blob = build_workbook(data, code(u))
         return StreamingResponse(
             io.BytesIO(blob), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": f'attachment; filename="{_tag(group_by, p, m, month, "xlsx", data["client"])}"'})
+            headers={"Content-Disposition": f'attachment; filename="{_tag(group_by, p, m, month, "xlsx", data["client"] or data["project"])}"'})
 
     @r.get("/api/admin/team-report/tickets")
     async def tickets(group_by: str = Query("partner"), person: str = "", partner: str = "", manager: str = "",
-                      month: str = "", status: str = "", part: int = 1, client: str = "",
+                      month: str = "", status: str = "", part: int = 1, client: str = "", project: str = "",
                       u=Depends(get_current_user)):
         await require_admin(code(u))
         check(group_by)
         p, m = _scope(group_by, person, partner, manager)
-        data = await collect(group_by, p, m, month, status, client)
+        data = await collect(group_by, p, m, month, status, client, project)
         if not any(x["e"].get("ticket_pdf") for x in data["entries"]):
             raise HTTPException(status_code=404, detail="No ticket PDFs are attached to the selected entries")
         blob, included, notes = await build_tickets_zip(data, part)
-        fname = _tag(group_by, p, m, month, "zip", data["client"])
+        fname = _tag(group_by, p, m, month, "zip", data["client"] or data["project"])
         if part > 1:
             fname = fname[:-4] + f"_part{part}.zip"
         return StreamingResponse(

@@ -154,3 +154,19 @@ async def test_client_wise_splits_amounts_per_client(client, db):
     partner = (await get(client, "ADM01", "/api/admin/team-report/preview", group_by="partner")).json()
     assert every["submitted_amount"] == partner["submitted_amount"] and every["entries"] == partner["entries"]
 
+
+async def test_project_code_wise_report(client, db):
+    await seed(client, db)     # EMP001 Aug: P0=500, P1=400; EMP003 Aug: P0=700; EMP001 Sep: P0=100
+    opts = (await get(client, "ADM01", "/api/admin/team-report/options", group_by="project")).json()["projects"]
+    assert [p["code"] for p in opts] == ["P0", "P1"] and opts[0]["employees"] == 2
+
+    r = await get(client, "ADM01", "/api/admin/team-report/excel", group_by="project", project="p1")
+    assert "OPE_project_wise_P1_" in r.headers["content-disposition"]
+    wb = openpyxl.load_workbook(io.BytesIO(r.content))
+    rows = list(wb["Employee Months"].iter_rows(min_row=2, values_only=True))
+    assert len(rows) == 1 and rows[0][0] == "P1" and rows[0][2] == "EMP001" and rows[0][6] == 400
+    assert len(list(wb["Entries (supporting)"].iter_rows(min_row=2))) == 1
+
+    every = (await get(client, "ADM01", "/api/admin/team-report/preview", group_by="project")).json()
+    assert every["groups"] == 2 and every["entries"] == 4 and every["submitted_amount"] == 1700
+
