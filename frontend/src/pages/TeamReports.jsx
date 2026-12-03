@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { api, download, qs } from '../api.js';
 import { inr } from '../format.js';
 import MonthSelect from '../components/MonthSelect.jsx';
+import SearchSelect from '../components/SearchSelect.jsx';
 import { Alert, Button, Card, Spinner, Stat, useAsync } from '../components/ui.jsx';
 
 const GROUPS = [['partner', 'Partner wise'], ['manager', 'Reporting Manager wise'], ['client', 'Client wise'], ['project', 'Project code wise']];
@@ -93,15 +94,15 @@ export default function TeamReports() {
               </label>
             )}
             {groupBy === 'project' && (
-              <label className="opr-field opr-grow">
-                <span>Project code</span>
-                <select value={project} onChange={(e) => setProject(e.target.value)}>
-                  <option value="">All project codes</option>
-                  {((options.data && options.data.projects) || []).map((x) => (
-                    <option key={x.code} value={x.code}>{x.code} · {x.name} · {x.employees} employees</option>
-                  ))}
-                </select>
-              </label>
+              <SearchSelect
+                label="Project code"
+                allLabel="All project codes"
+                value={project}
+                onChange={setProject}
+                options={((options.data && options.data.projects) || []).map((x) => (
+                  { value: x.code, label: `${x.code} · ${x.name} · ${x.employees} employees` }
+                ))}
+              />
             )}
             <label className="opr-field opr-grow">
               <span>Partner</span>
