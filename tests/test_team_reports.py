@@ -132,3 +132,25 @@ async def test_partner_and_manager_filters_combine(client, db):
     await db["Employee_details"].update_one({"EmpID": "EMP003"}, {"$set": {"PartnerEmpCode": "PT002"}})
     assert (await get(client, "ADM01", "/api/admin/team-report/excel", group_by="partner",
                       partner="PT001", manager="RM002")).status_code == 404
+
+
+async def test_client_wise_splits_amounts_per_client(client, db):
+    await seed(client, db)
+    doc = await db["OPE_data"].find_one({"employeeId": "EMP001"})
+    first = next(i for i, item in enumerate(doc["Data"]) if LABEL_A in item)
+    await db["OPE_data"].update_one({"employeeId": "EMP001"}, {"$set": {f"Data.{first}.{LABEL_A}.0.client": "Acme  Ltd"}})
+    opts = (await get(client, "ADM01", "/api/admin/team-report/options", group_by="client")).json()["clients"]
+    assert "ACME LTD" in [c["code"] for c in opts]
+
+    r = await client.get("/api/admin/team-report/excel", headers=token("ADM01"), params={"group_by": "client", "client": "ACME LTD"})
+    wb = openpyxl.load_workbook(io.BytesIO(r.content))
+    rows = list(wb["Employee Months"].iter_rows(min_row=2, values_only=True))
+    assert len(rows) == 1 and rows[0][:2] == ("Acme Ltd", "EMP001")
+    assert rows[0][5] == 500 and rows[0][7] == 500        # submitted / reporting manager approved: this client only
+    summ = {c.value: wb["Summary"].cell(row=5, column=i).value for i, c in enumerate(wb["Summary"][4], start=1)}
+    assert summ["Client"] == "Acme Ltd" and summ["Submitted amount (INR)"] == 500
+
+    every = (await get(client, "ADM01", "/api/admin/team-report/preview", group_by="client")).json()
+    partner = (await get(client, "ADM01", "/api/admin/team-report/preview", group_by="partner")).json()
+    assert every["submitted_amount"] == partner["submitted_amount"] and every["entries"] == partner["entries"]
+

@@ -4,13 +4,14 @@ import { inr } from '../format.js';
 import MonthSelect from '../components/MonthSelect.jsx';
 import { Alert, Button, Card, Spinner, Stat, useAsync } from '../components/ui.jsx';
 
-const GROUPS = [['partner', 'Partner wise'], ['manager', 'Reporting Manager wise']];
+const GROUPS = [['partner', 'Partner wise'], ['manager', 'Reporting Manager wise'], ['client', 'Client wise']];
 const STATUSES = [['', 'All statuses'], ['approved', 'Approved'], ['pending', 'Pending'], ['rejected', 'Rejected'], ['partial', 'Partially approved']];
 
 export default function TeamReports() {
   const [groupBy, setGroupBy] = useState('partner');
   const [partner, setPartner] = useState('');
   const [manager, setManager] = useState('');
+  const [client, setClient] = useState('');     // used only in Client wise
   const [month, setMonth] = useState('');       // '' = all months
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState('');
@@ -18,12 +19,14 @@ export default function TeamReports() {
   const [note, setNote] = useState('');
 
   // the Reporting Manager list follows the chosen Partner
-  const options = useAsync(() => api(`/api/admin/team-report/options?${qs({ group_by: groupBy, partner })}`), [groupBy, partner]);
-  const pickPartner = (v) => { setPartner(v); setManager(''); };
-  const filters = { group_by: groupBy, partner, manager, month, status };
+  const options = useAsync(() => api(`/api/admin/team-report/options?${qs({ group_by: groupBy, partner, manager: groupBy === 'client' ? manager : '' })}`),
+    [groupBy, partner, groupBy === 'client' ? manager : '']);
+  const pickPartner = (v) => { setPartner(v); setManager(''); setClient(''); };
+  const pickManager = (v) => { setManager(v); setClient(''); };
+  const filters = { group_by: groupBy, partner, manager, month, status, client: groupBy === 'client' ? client : '' };
   const preview = useAsync(
     () => api(`/api/admin/team-report/preview?${qs(filters)}`),
-    [groupBy, partner, manager, month, status],
+    [groupBy, partner, manager, month, status, client],
   );
 
   const run = async (kind) => {
@@ -57,13 +60,14 @@ export default function TeamReports() {
   };
 
   const p = preview.data;
-  const who = groupBy === 'partner' ? 'partner' : 'reporting manager';
+  const who = { partner: 'partner', manager: 'reporting manager', client: 'client' }[groupBy];
+  const folder = { partner: 'Partner', manager: 'Manager', client: 'Client' }[groupBy];
   return (
     <div className="opr-root opr-stack">
       <div>
         <h1 className="opr-page-title">Team Reports</h1>
         <p className="opr-muted" style={{ margin: 0 }}>
-          Download the OPE data grouped by Partner or Reporting Manager, with the supporting entry details and ticket PDFs.
+          Download the OPE data grouped by Partner, Reporting Manager or Client, with the supporting entry details and ticket PDFs.
         </p>
       </div>
 
@@ -75,6 +79,17 @@ export default function TeamReports() {
             ))}
           </div>
           <div className="opr-row">
+            {groupBy === 'client' && (
+              <label className="opr-field opr-grow">
+                <span>Client</span>
+                <select value={client} onChange={(e) => setClient(e.target.value)}>
+                  <option value="">All clients</option>
+                  {((options.data && options.data.clients) || []).map((x) => (
+                    <option key={x.code} value={x.code}>{x.name} · {x.employees} employees</option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label className="opr-field opr-grow">
               <span>Partner</span>
               <select value={partner} onChange={(e) => pickPartner(e.target.value)}>
@@ -86,7 +101,7 @@ export default function TeamReports() {
             </label>
             <label className="opr-field opr-grow">
               <span>Reporting Manager</span>
-              <select value={manager} onChange={(e) => setManager(e.target.value)}>
+              <select value={manager} onChange={(e) => pickManager(e.target.value)}>
                 <option value="">{partner ? 'All reporting managers under this partner' : 'All reporting managers'}</option>
                 {(options.data ? options.data.managers : []).map((x) => (
                   <option key={x.code} value={x.code}>{x.name} ({x.code}) · {x.employees} employees</option>
@@ -113,9 +128,9 @@ export default function TeamReports() {
         {p && (
           <div className="opr-stack">
             <div className="opr-stats">
-              <Stat label={groupBy === 'partner' ? 'Partners' : 'Reporting Managers'} value={p.groups} />
+              <Stat label={{ partner: 'Partners', manager: 'Reporting Managers', client: 'Clients' }[groupBy]} value={p.groups} />
               <Stat label="Employees" value={p.employees} tone="ok" />
-              <Stat label="Employee-month records" value={p.records} tone="mid" />
+              <Stat label={groupBy === 'client' ? 'Client-employee-month records' : 'Employee-month records'} value={p.records} tone="mid" />
               <Stat label="Expense entries" value={p.entries} tone="warn" />
               <Stat label="Ticket PDFs" value={p.tickets} tone="bad" />
               <Stat label="Submitted amount" value={inr(p.submitted_amount)} />
@@ -144,7 +159,7 @@ export default function TeamReports() {
           <ul className="opr-muted opr-small" style={{ margin: 0, paddingLeft: 18 }}>
             <li><strong>Excel</strong> has three sheets: <em>Summary</em> (per {who}), <em>Employee Months</em> (limit, submitted and approved amounts,
               status) and <em>Entries (supporting)</em> (every expense entry with approver, remarks and the ticket file name).</li>
-            <li><strong>ZIP</strong> holds the ticket PDFs in folders <em>{groupBy === 'partner' ? 'Partner' : 'Manager'} / Employee / Month</em>.
+            <li><strong>ZIP</strong> holds the ticket PDFs in folders <em>{folder} / Employee / Month</em>.
               Each file name matches the “Ticket file (in ZIP)” column of the Excel.</li>
             <li>Times are in IST. Rejected entries are included and marked Rejected.</li>
           </ul>
