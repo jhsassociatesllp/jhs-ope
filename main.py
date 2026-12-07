@@ -769,7 +769,14 @@ async def has_pending_at_approver(employee_id: str, approver_code: str) -> bool:
         current_level = ps.get("current_level")
         if current_level in ("L1", "L2", "L3"):
             level_info = ps.get(current_level, {}) or {}
-            if level_info.get("approver_code") == approver_code and level_info.get("pending_count", 0) > 0:
+            if level_info.get("approver_code") != approver_code:
+                continue
+            waiting = level_info.get("pending_count")
+            # A freshly submitted month has no pending_count yet (it is only written once someone
+            # acts on it) - it is still waiting on this approver, not finished.
+            if waiting is None:
+                waiting = ps.get("overall_status", "pending") not in ("approved", "rejected")
+            if waiting:
                 return True
     return False
 

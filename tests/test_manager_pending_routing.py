@@ -1,5 +1,5 @@
 """Manager Pending screen vs the Pending collection."""
-from conftest import LABEL_A, MONTH_A, save_and_submit, token
+from conftest import LABEL_A, LABEL_B, MONTH_A, MONTH_B, save_and_submit, token
 
 
 async def pending_codes(client, who):
@@ -50,3 +50,16 @@ async def test_manager_reporting_straight_to_partner_still_goes_to_partner(clien
     await save_and_submit(client, "RM001", amounts=(500, 400))   # RM001 reports to PT001
     ps = (await db["Status"].find_one({"employeeId": "RM001"}))["approval_status"][0]
     assert ps["submitter_type"] == "Reporting_Manager" and ps["L1"]["approver_code"] == "PT001"
+
+
+async def test_approving_one_month_keeps_other_waiting_months_with_the_partner(client, db):
+    await save_and_submit(client, "RM001", MONTH_A, amounts=(500,))   # RM001 reports straight to PT001
+    await save_and_submit(client, "RM001", MONTH_B, amounts=(300,))
+    r = await client.post("/api/ope/partner/approve-month", headers=token("PT001"),
+                          json={"employee_id": "RM001", "month_range": LABEL_A})
+    assert r.status_code == 200, r.text
+    pend = await db["Pending"].find_one({"ReportingEmpCode": "PT001"})
+    assert "RM001" in pend["EmployeesCodes"]
+    shown = (await client.get("/api/ope/manager/pending", headers=token("PT001"))).json()["employees"]
+    assert {e["month_range"] for x in shown if x["employeeId"] == "RM001" for e in x["entries"]} == {LABEL_B}
+
