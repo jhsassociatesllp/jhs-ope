@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from .common import (
-    db, find_bucket, fmt_ist, now_utc, require_admin, safe_num, stage_amounts_for,
+    db, find_bucket, fmt_ist, now_utc, require_admin, safe_num, stage_amounts_for, to_utc,
 )
 from .reports import BUCKET_LABEL, _safe
 
@@ -176,6 +176,14 @@ async def collect(group_by: str, partner: str, manager: str, month: str, status:
                 parts = [(gcode, gname, month_active, month_rejected)]
 
             for code, name, active, rejected in parts:
+                # latest approval recorded for this month: any approving level, HR's direct
+                # approval, or an entry-level HR approval (older data has only that)
+                stamps = [to_utc((ps.get(l) or {}).get("approved_date")) for l in ("L1", "L2", "L3")
+                          if (ps.get(l) or {}).get("status")]
+                stamps.append(to_utc(ps.get("hr_direct_approved_date")))
+                stamps += [to_utc(e.get("hr_approved_date")) for e in active]
+                stamps = [d for d in stamps if d]
+                approved_at = fmt_ist(max(stamps)) if stamps else None
                 sa = (None if by_entry else ps.get("stage_amounts")) or stage_amounts_for(ps, active, rejected)
 
                 def amt(level_name):
@@ -192,7 +200,7 @@ async def collect(group_by: str, partner: str, manager: str, month: str, status:
                     "rm": None if ps.get("fixed_amount") else amt("Reporting Manager"),
                     "partner": amt("Partner"), "hr": amt("HR"),
                     "status": overall, "level": ps.get("current_level"),
-                    "submitted_at": fmt_ist(ps.get("submission_date")),
+                    "submitted_at": fmt_ist(ps.get("submission_date")), "approved_at": approved_at,
                     "remarks": " | ".join(marks), "fixed": bool(ps.get("fixed_amount")),
                 })
                 for where, bucket in (("Active", active), ("Rejected", rejected)):
@@ -302,7 +310,8 @@ def build_workbook(data: dict, generated_by: str) -> bytes:
         ("Submitted (INR)", "submitted", 15), ("Current Total (INR)", "current_total", 17),
         ("Reporting Manager Approved (INR)", "rm", 20), ("Partner Approved (INR)", "partner", 18),
         ("HR Approved (INR)", "hr", 16), ("Status", "status_label", 18), ("Pending At", "level", 12),
-        ("Submitted (IST)", "submitted_at", 22), ("Remarks", "remarks", 50)],
+        ("Submitted (IST)", "submitted_at", 22), ("Approved Date (IST)", "approved_at", 22),
+        ("Remarks", "remarks", 50)],
         [{**r, "status_label": BUCKET_LABEL.get(r["status"], r["status"])} for r in data["months"]])
 
     ent_rows = []
@@ -318,7 +327,7 @@ def build_workbook(data: dict, generated_by: str) -> bytes:
             "amount": safe_num(e.get("amount")), "remarks": e.get("remarks"),
             "status": "Rejected" if x["where"] == "Rejected" else st.capitalize(),
             "approved_by": e.get("approver_name") or e.get("approved_by"),
-            "approved_at": fmt_ist(e.get("approved_date")), "approval_remark": e.get("approval_remark"),
+            "approved_at": fmt_ist(e.get("hr_approved_date") or e.get("approved_date")), "approval_remark": e.get("approval_remark"),
             "rejected_by": e.get("rejector_name") or e.get("rejected_by"), "rejected_at": fmt_ist(e.get("rejected_date")),
             "rejection_reason": e.get("rejection_reason"),
             "ticket": "Yes" if e.get("ticket_pdf") else "No",

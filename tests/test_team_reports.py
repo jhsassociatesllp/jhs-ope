@@ -52,6 +52,18 @@ async def test_manager_wise_excel_has_summary_months_and_entries(client, db):
     assert summ["Employees"] == 1 and summ["Records"] == 1 and summ["Submitted amount (INR)"] == 900
 
 
+async def test_employee_months_shows_the_approved_date(client, db):
+    await seed(client, db)
+    r = await get(client, "ADM01", "/api/admin/team-report/excel", group_by="manager", person="RM001")
+    ws = openpyxl.load_workbook(io.BytesIO(r.content))["Employee Months"]
+    head = [c.value for c in ws[1]]
+    i = head.index("Approved Date (IST)")
+    assert head[i - 1] == "Submitted (IST)" and head[i + 1] == "Remarks"
+    by_month = {row[4]: row[i] for row in ws.iter_rows(min_row=2, values_only=True)}
+    assert by_month[LABEL_A] and by_month[LABEL_A].endswith("IST")     # approved by the manager
+    assert by_month[LABEL_B] is None                                    # still pending: no date
+
+
 async def test_partner_wise_groups_both_managers_teams_and_all_months(client, db):
     await seed(client, db)
     r = await get(client, "ADM01", "/api/admin/team-report/excel", group_by="partner", person="PT001")
